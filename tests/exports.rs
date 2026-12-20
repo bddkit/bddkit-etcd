@@ -36,6 +36,34 @@ fn the_manifest_and_the_step_list_are_what_the_host_loads() {
 }
 
 #[test]
+fn exactly_the_listed_assertions_are_negative_and_no_action_is() {
+    let steps = call(bddkit_list_steps());
+    let steps = steps.as_array().expect("an array");
+    assert!(steps.iter().all(|s| s["negative"].is_boolean()));
+    let mut negative: Vec<&str> = steps
+        .iter()
+        .filter(|s| s["negative"] == true)
+        .map(|s| s["expression"].as_str().expect("text"))
+        .collect();
+    negative.sort_unstable();
+    let mut expected = vec![
+        "etcd key \"{key}\" should not exist",
+        "etcd node should not be the leader",
+        "etcd lease \"{name}\" should have expired",
+        "etcd lease with ID {id:uint} should have expired",
+        "the etcd transaction should have failed",
+    ];
+    expected.sort_unstable();
+    assert_eq!(negative, expected);
+    assert!(
+        steps
+            .iter()
+            .filter(|s| s["kind"] == "action")
+            .all(|s| s["negative"] == false)
+    );
+}
+
+#[test]
 fn validate_config_touches_nothing_and_names_the_endpoints() {
     let started = Instant::now();
     let reply = call(bddkit_validate_config(

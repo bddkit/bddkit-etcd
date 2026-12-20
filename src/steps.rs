@@ -238,6 +238,74 @@ impl Step {
         }
     }
 
+    /// A negative assertion passes when something is absent or does not
+    /// match. A step whose meaning depends on its argument (a count that may
+    /// be 0) cannot be marked, and is not.
+    pub fn is_negative(self) -> bool {
+        match self {
+            Self::Absent
+            | Self::NotLeader
+            | Self::LeaseExpired
+            | Self::LeaseExpiredId
+            | Self::TxnFailed => true,
+            Self::Put
+            | Self::PutDocString
+            | Self::Get
+            | Self::DeleteKey
+            | Self::DeletePrefix
+            | Self::DeleteAll
+            | Self::GetSerializable
+            | Self::ComputeHash
+            | Self::WatchKey
+            | Self::WatchPrefix
+            | Self::WatchKeyFrom
+            | Self::WatchPrefixFrom
+            | Self::WatchCancel
+            | Self::LeaseGrant
+            | Self::LeaseKeep
+            | Self::LeaseStop
+            | Self::LeaseRevoke
+            | Self::PutLeased
+            | Self::TxnCommit
+            | Self::GetAtRevision
+            | Self::Compact
+            | Self::Authenticate
+            | Self::Exists
+            | Self::HasValue
+            | Self::HasValueDoc
+            | Self::Matches
+            | Self::ContainsJson
+            | Self::EqualsJson
+            | Self::HasFields
+            | Self::Count
+            | Self::KeysBe
+            | Self::KeysContain
+            | Self::Leader
+            | Self::Reached
+            | Self::HashIs
+            | Self::AcceptPut
+            | Self::RefusePut
+            | Self::AcceptRead
+            | Self::AcceptReadSerializable
+            | Self::RefuseRead
+            | Self::RefuseReadSerializable
+            | Self::RefuseCompact
+            | Self::WatchedPut
+            | Self::WatchedDelete
+            | Self::WatchedCount
+            | Self::WatchedEvents
+            | Self::WatchResumed
+            | Self::WatchResumedTimes
+            | Self::LeaseAlive
+            | Self::LeaseAliveId
+            | Self::LeaseHolds
+            | Self::TxnSucceeded
+            | Self::TxnRefuse
+            | Self::RefuseReadAt
+            | Self::RefuseAuth => false,
+        }
+    }
+
     /// The steps about logging in as another user, see `auth.rs`.
     pub fn is_auth(self) -> bool {
         matches!(self, Self::Authenticate | Self::RefuseAuth)
@@ -749,6 +817,7 @@ pub fn list_json() -> String {
                 "expression": spec.expression,
                 "group": "etcd",
                 "kind": if step.is_assertion() { "assertion" } else { "action" },
+                "negative": step.is_negative(),
                 "description": spec.description,
                 "sets_vars": spec.sets_vars,
             })
