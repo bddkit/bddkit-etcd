@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2](https://github.com/bddkit/bddkit-etcd/compare/v0.5.1...v0.5.2) - 2026-12-20
+
+### Added
+
+- *(steps)* mark the negative assertion steps
+
+### Fixed
+
+- *(deps)* update crates with RustSec advisories or yanked versions
+
+### Other
+
+- *(deps)* bump bddkit-crate-json to 0.2
+- check dependencies with cargo deny
+
 ## [0.5.1](https://github.com/bddkit/bddkit-etcd/compare/v0.5.0...v0.5.1) - 2026-11-26
 
 ### Other
