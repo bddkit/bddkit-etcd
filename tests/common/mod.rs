@@ -210,6 +210,12 @@ impl Handle {
         call(bddkit_dispatch(self.0, step, cstr(&request).as_ptr()))
     }
 
+    /// A step that reads the file's variables, as the host sends them.
+    pub fn with_vars(&self, step: u32, args: &[&str], docstring: &str, vars: &Value) -> Value {
+        let request = json!({"args": args, "docstring": docstring, "vars": vars, "debug": false, "instance": "main"});
+        call(bddkit_dispatch(self.0, step, cstr(&request).as_ptr()))
+    }
+
     pub fn run(&self, step: u32, args: &[&str]) -> Value {
         self.dispatch(step, args, None, false)
     }

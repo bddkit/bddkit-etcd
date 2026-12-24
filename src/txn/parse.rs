@@ -2,9 +2,17 @@
 //! three sections separated by an empty line (compares, the operations on
 //! success, the operations on failure), one compare or operation per line.
 //!
+//! The text is read as it is written: the host does not interpolate it
+//! (`raw_docstring`). A `<<name>>` slot is filled inside the token it stands
+//! in, after quoting and escapes, so a value is never read as syntax.
+//!
 //! Every error names the line of the doc string (the first line is 1) and
-//! never quotes what it read: at dispatch the text has been interpolated, and
-//! a value may be a secret.
+//! never quotes a value: it may be a secret.
+
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cmp {
@@ -82,20 +90,57 @@ fn at(line: usize, message: &str) -> String {
     format!("line {line}: {message}")
 }
 
-/// `shape` is the check before the first request: a number that holds a
-/// `<<slot>>` is accepted as it is and read again once it has a value.
-struct Reader {
-    shape: bool,
+/// The variables of the file as a dispatch sends them; `None` is `<<null>>`.
+pub type Slots = BTreeMap<String, Option<String>>;
+
+/// One whole `<<name>>` or `<<function(arguments)>>`, as the host reads it.
+/// Any other `<<` is plain text.
+static SLOT: LazyLock<Regex> = LazyLock::new(|| {
+    let Ok(slot) = Regex::new(r"<<([^\W\d]\w*)(\([^)]*\))?>>") else {
+        unreachable!("the slot pattern is a valid regular expression")
+    };
+    slot
+});
+
+/// The slots the host computes from the run, which a plugin is not given.
+/// `<<null>>` is refused apart: no variable can stand in for it.
+const BUILT_IN: [&str; 3] = ["run_id", "unique", "uuid"];
+
+/// Refused over the whole line, before it is split into tokens: the arguments
+/// of a function may hold quotes and spaces.
+fn refuse_built_ins(line: usize, text: &str) -> Result<(), String> {
+    for slot in SLOT.captures_iter(text) {
+        if &slot[0] == "<<null>>" {
+            return Err(at(
+                line,
+                "a transaction has no null value, <<null>> is not supported",
+            ));
+        }
+        if slot.get(2).is_some() || BUILT_IN.contains(&&slot[1]) {
+            return Err(at(
+                line,
+                "a transaction reads variables only, not <<run_id>> or a function: set a variable to it first",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `vars` is `None` in the check before the first request: a slot stays as it
+/// is written, and a number that holds one is read once it has a value.
+struct Reader<'a> {
+    vars: Option<&'a Slots>,
 }
 
 /// Parses the text of a doc string, one leading and one trailing line break
 /// already removed (`ops::doc_value`).
-pub fn parse(text: &str, shape: bool) -> Result<Parsed, String> {
-    let reader = Reader { shape };
+pub fn parse(text: &str, vars: Option<&Slots>) -> Result<Parsed, String> {
+    let reader = Reader { vars };
     let mut sections: Vec<Vec<(usize, &str)>> = vec![Vec::new()];
     let mut fourth = None;
     for (index, line) in text.trim_end().split('\n').enumerate() {
         let line = line.strip_suffix('\r').unwrap_or(line);
+        refuse_built_ins(index + 1, line)?;
         if line.trim().is_empty() {
             sections.push(Vec::new());
             if sections.len() == 4 {
@@ -203,10 +248,35 @@ fn tokens(line: usize, text: &str) -> Result<Vec<Token>, String> {
     Ok(out)
 }
 
-impl Reader {
+impl Reader<'_> {
+    /// A token with its slots filled, in one pass: a value that looks like a
+    /// slot or an escape stays as it is.
+    fn fill(&self, line: usize, token: &str) -> Result<String, String> {
+        let Some(vars) = self.vars else {
+            return Ok(token.to_string());
+        };
+        let mut out = String::new();
+        let mut last = 0;
+        for slot in SLOT.captures_iter(token) {
+            let (whole, name) = (slot.get_match(), &slot[1]);
+            let value = match vars.get(name) {
+                Some(Some(value)) => value,
+                Some(None) => {
+                    return Err(at(line, &format!("variable {name:?} holds <<null>>")));
+                }
+                None => return Err(at(line, &format!("variable {name:?} is not set"))),
+            };
+            out.push_str(&token[last..whole.start()]);
+            out.push_str(value);
+            last = whole.end();
+        }
+        out.push_str(&token[last..]);
+        Ok(out)
+    }
+
     /// A decimal number, or (for the shape check) a token with a slot.
     fn number(&self, line: usize, text: &str, what: &str) -> Result<i64, String> {
-        if self.shape && text.contains("<<") {
+        if self.vars.is_none() && SLOT.is_match(text) {
             return Ok(0);
         }
         text.parse::<u64>()
@@ -252,6 +322,7 @@ impl Reader {
         if !cursor.ended() {
             return Err(at(line, "nothing may follow the value of a compare"));
         }
+        let (key, value) = (self.fill(line, &key)?, self.fill(line, &value)?);
         let test = match number {
             None => Test::Value(value),
             Some(test) => test(self.number(line, &value, "the value of this compare")?),
@@ -264,7 +335,7 @@ impl Reader {
         let Some((first, rest)) = tokens.split_first() else {
             return Err(at(line, "an operation was expected"));
         };
-        let mut positional: Vec<&str> = Vec::new();
+        let mut positional: Vec<String> = Vec::new();
         let (mut lease, mut prefix) = (None, false);
         for token in rest {
             match (token.quoted, token.text.as_str()) {
@@ -283,23 +354,23 @@ impl Reader {
                     if lease.is_some() {
                         return Err(at(line, "--lease is given twice"));
                     }
-                    lease = Some(self.number(line, id, "the lease ID")?);
+                    let id = self.fill(line, id)?;
+                    lease = Some(self.number(line, &id, "the lease ID")?);
                 }
-                (_, word) => positional.push(word),
+                (_, word) => positional.push(self.fill(line, word)?),
             }
         }
-        let own = |s: &str| s.to_string();
         let span = |name: &str| -> Result<Span, String> {
             if lease.is_some() {
                 return Err(at(line, "--lease belongs to put"));
             }
             match (positional.as_slice(), prefix) {
-                ([key], false) => Ok(Span::Key(own(key))),
+                ([key], false) => Ok(Span::Key(key.clone())),
                 // A prefix of nothing is the whole keyspace, and a delete of it
                 // is `I delete all etcd keys`, never a slip.
-                ([""], true) if name == "del" => Err(at(line, EMPTY_PREFIX)),
-                ([key], true) => Ok(Span::Prefix(own(key))),
-                ([key, end], false) => Ok(Span::Range(own(key), own(end))),
+                ([key], true) if key.is_empty() && name == "del" => Err(at(line, EMPTY_PREFIX)),
+                ([key], true) => Ok(Span::Prefix(key.clone())),
+                ([key, end], false) => Ok(Span::Range(key.clone(), end.clone())),
                 ([_, _], true) => Err(at(
                     line,
                     "a range end and --prefix cannot be given together",
@@ -319,8 +390,8 @@ impl Reader {
                     return Err(at(line, "put takes a key and a value"));
                 };
                 Ok(Operation::Put {
-                    key: own(key),
-                    value: own(value),
+                    key: key.clone(),
+                    value: value.clone(),
                     lease,
                 })
             }
@@ -335,12 +406,24 @@ impl Reader {
 mod tests {
     use super::*;
 
+    /// As a dispatch reads it, with no variables.
+    fn read(text: &str) -> Result<Parsed, String> {
+        parse(text, Some(&Slots::new()))
+    }
+
     fn ok(text: &str) -> Parsed {
-        parse(text, false).expect("parsed")
+        read(text).expect("parsed")
     }
 
     fn err(text: &str) -> String {
-        parse(text, false).expect_err("refused")
+        read(text).expect_err("refused")
+    }
+
+    fn slots(pairs: &[(&str, &str)]) -> Slots {
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), Some((*value).to_string())))
+            .collect()
     }
 
     #[test]
@@ -367,9 +450,9 @@ mod tests {
             error.starts_with("line 2:") && error.contains("I delete all etcd keys"),
             "{error}"
         );
-        assert!(parse("\ndel \"\" --prefix", true).is_err());
-        assert!(parse("\nget \"\" --prefix", false).is_ok());
-        assert!(parse("\ndel a --prefix", false).is_ok());
+        assert!(parse("\ndel \"\" --prefix", None).is_err());
+        assert!(read("\nget \"\" --prefix").is_ok());
+        assert!(read("\ndel a --prefix").is_ok());
     }
 
     #[test]
@@ -546,10 +629,87 @@ mod tests {
     #[test]
     fn a_slot_passes_the_shape_check_and_is_read_again_with_its_value() {
         let text = "mod(\"/k\") = \"<<rev>>\"\n\nput a b --lease=<<id>>";
-        assert!(parse(text, true).is_ok());
-        assert!(parse(text, false).is_err());
+        assert!(parse(text, None).is_ok());
+        assert!(read(text).is_err());
+        // Not a slot, so a literal that is no number.
+        assert!(parse("mod(\"/k\") = \"<<5\"", None).is_err());
         // A slot does not excuse a wrong flag.
-        assert!(parse("\nput a b --lease=<<id>> --prefix", true).is_err());
+        assert!(parse("\nput a b --lease=<<id>> --prefix", None).is_err());
+    }
+
+    #[test]
+    fn a_slot_is_filled_inside_its_token_and_its_value_is_never_syntax() {
+        let value = "a \"b\" \\\" \\\\ <<other>>\n\ndel \"\" --prefix";
+        let vars = slots(&[("v", value), ("n", "7"), ("flag", "--prefix")]);
+        let parsed = parse(
+            "value(\"<<v>>\") = \"x<<v>>\"\n\nput <<v>> \"<<v>>\" --lease=<<n>>\nget k <<flag>>",
+            Some(&vars),
+        )
+        .expect("parsed");
+        assert_eq!(parsed.compares[0].key, value);
+        assert_eq!(parsed.compares[0].test, Test::Value(format!("x{value}")));
+        assert_eq!(
+            parsed.success,
+            vec![
+                Operation::Put {
+                    key: value.into(),
+                    value: value.into(),
+                    lease: Some(7)
+                },
+                Operation::Get(Span::Range("k".into(), "--prefix".into())),
+            ]
+        );
+        assert!(parsed.failure.is_empty());
+    }
+
+    #[test]
+    fn a_slot_cannot_empty_the_prefix_of_a_delete() {
+        let text = "\ndel \"<<p>>\" --prefix";
+        assert!(parse(text, None).is_ok());
+        let error = parse(text, Some(&slots(&[("p", "")]))).expect_err("refused");
+        assert!(error.contains("I delete all etcd keys"), "{error}");
+    }
+
+    #[test]
+    fn an_operation_word_and_a_compare_operator_are_never_slots() {
+        let vars = slots(&[("op", "del"), ("eq", "=")]);
+        assert!(parse("\n<<op>> a", Some(&vars)).is_err());
+        assert!(parse("value(\"k\") <<eq>> \"1\"", Some(&vars)).is_err());
+    }
+
+    #[test]
+    fn a_built_in_slot_is_refused_before_the_run() {
+        let null = parse("\nput k <<null>>", None).expect_err("refused");
+        assert!(
+            null.starts_with("line 2:") && null.contains("not supported"),
+            "{null}"
+        );
+        for slot in [
+            "<<run_id>>",
+            "<<unique()>>",
+            "<<unique>>",
+            "<<uuid()>>",
+            "<<now('%H %M')>>",
+        ] {
+            let error = parse(&format!("\nput k \"{slot}\""), None).expect_err("refused");
+            assert!(error.starts_with("line 2:"), "{slot}: {error}");
+            assert!(error.contains("set a variable"), "{slot}: {error}");
+        }
+        // Not a slot, so plain text.
+        assert!(parse("\nput k <<1>>", Some(&Slots::new())).is_ok());
+    }
+
+    #[test]
+    fn an_unset_or_null_variable_names_the_line_and_the_variable() {
+        let mut vars = slots(&[]);
+        vars.insert("n".to_string(), None);
+        for (slot, want) in [("<<gone>>", "is not set"), ("<<n>>", "<<null>>")] {
+            let error = parse(&format!("\nput k {slot}"), Some(&vars)).expect_err("refused");
+            assert!(
+                error.starts_with("line 2:") && error.contains(want),
+                "{error}"
+            );
+        }
     }
 
     #[test]

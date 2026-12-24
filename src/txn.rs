@@ -24,6 +24,7 @@ use crate::steps::Step;
 
 mod parse;
 
+pub use parse::Slots;
 use parse::{Cmp, Operation, Parsed, Span, Test, parse};
 
 /// Whether the compares of the last transaction of the scenario held.
@@ -49,18 +50,18 @@ pub enum Txn {
     Refuse(Parsed, Wanted),
 }
 
-fn parsed(request: &Request, shape: bool) -> Result<Parsed, String> {
+fn parsed(request: &Request, vars: Option<&Slots>) -> Result<Parsed, String> {
     let doc = request
         .docstring
         .as_deref()
         .ok_or("the step needs a doc string with the transaction")?;
-    parse(doc_value(doc), shape)
+    parse(doc_value(doc), vars)
 }
 
-/// Everything that can be refused without a request, refused here. The doc
-/// string is interpolated by now, so a slot is parsed with its value.
+/// Everything that can be refused without a request, refused here, with the
+/// slots filled from the variables.
 pub fn plan(step: Step, request: &Request) -> Result<Txn, StepError> {
-    let doc = || parsed(request, false).map_err(StepError::input);
+    let doc = || parsed(request, Some(&request.vars)).map_err(StepError::input);
     match step {
         Step::TxnCommit => doc().map(Txn::Commit),
         Step::TxnSucceeded => Ok(Txn::Outcome(true)),
@@ -141,7 +142,7 @@ pub fn validate(step: Step, request: &Request) -> Result<(), String> {
             _ => {}
         }
     }
-    parsed(request, true).map(drop)
+    parsed(request, None).map(drop)
 }
 
 pub fn record_for(txn: &Txn, instance: &str) -> Record {
@@ -155,8 +156,8 @@ pub fn record_for(txn: &Txn, instance: &str) -> Record {
     let mut record = Record::new("Txn", "(transaction)", instance, json!({}));
     if let Txn::Commit(p) | Txn::Refuse(p, _) = txn {
         record = Record::new("Txn", "(transaction)", instance, sizes(p));
-        // Both branches: the host shows the whole doc string, and a JSON
-        // value with a secret in it is masked only once it is scanned.
+        // Both branches: a secret inside a JSON value is masked only once
+        // the value is scanned.
         for op in p.success.iter().chain(&p.failure) {
             if let Operation::Put { value, .. } = op {
                 record.scan_text(value);
@@ -333,19 +334,16 @@ mod tests {
     }
 
     #[test]
-    fn a_slot_passes_the_shape_and_is_parsed_again_at_dispatch() {
+    fn a_slot_passes_the_shape_and_is_filled_at_dispatch() {
         let doc = "\nm(\"/k\") = \"<<rev>>\"\n";
         assert!(validate(Step::TxnCommit, &request(&[], Some(doc))).is_ok());
-        let error = plan(Step::TxnCommit, &request(&[], Some(doc))).expect_err("refused");
+        let mut filled = request(&[], Some(doc));
+        filled.vars.insert("rev".to_string(), Some("x".to_string()));
+        let error = plan(Step::TxnCommit, &filled).expect_err("refused");
         assert_eq!(error.class, Class::Input);
         assert!(error.message.starts_with("line 1:"), "{error}");
-        assert!(
-            plan(
-                Step::TxnCommit,
-                &request(&[], Some("\nm(\"/k\") = \"5\"\n"))
-            )
-            .is_ok()
-        );
+        filled.vars.insert("rev".to_string(), Some("5".to_string()));
+        assert!(plan(Step::TxnCommit, &filled).is_ok());
     }
 
     #[test]
