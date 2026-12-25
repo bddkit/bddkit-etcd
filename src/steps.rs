@@ -730,7 +730,7 @@ impl Step {
         match self {
             Self::TxnCommit => (
                 "I commit an etcd transaction:",
-                "commits the doc string, written as `etcdctl txn` reads it (compares, an empty line, the operations on success, an empty line, the operations on failure), and stores whether the compares held in etcd_txn_succeeded (true or false) and the revision in etcd_revision; compares that do not hold are not a failure; what the operations returned is in the evidence; a <<slot>> is replaced before the text is read, so its value becomes text of the transaction: put the slot in double quotes, and a value that holds a double quote, a backslash or a line break breaks the syntax",
+                "commits the doc string, written as `etcdctl txn` reads it (compares, an empty line, the operations on success, an empty line, the operations on failure), and stores whether the compares held in etcd_txn_succeeded (true or false) and the revision in etcd_revision; compares that do not hold are not a failure; what the operations returned is in the evidence; a <<name>> slot in a key, value, range end, number or lease ID takes the variable byte for byte; <<run_id>> and functions such as <<unique()>> are refused, set a variable to them first; <<null>> is not supported",
                 TXN,
             ),
             Self::TxnSucceeded => (
@@ -813,7 +813,12 @@ pub fn list_json() -> String {
         .iter()
         .map(|step| {
             let spec = step.spec();
+            // The two that take a transaction read the doc string as written
+            // and fill its slots themselves (`txn/parse.rs`).
+            let raw = matches!(step, Step::TxnCommit | Step::TxnRefuse);
             json!({
+                "wants_vars": raw,
+                "raw_docstring": raw,
                 "expression": spec.expression,
                 "group": "etcd",
                 "kind": if step.is_assertion() { "assertion" } else { "action" },

@@ -218,3 +218,23 @@ fn probe_of_https_against_a_plain_port_says_tls_did_not_agree() {
         "{reply}"
     );
 }
+
+#[test]
+fn only_the_steps_that_take_a_transaction_read_their_doc_string_as_written() {
+    let steps = call(bddkit_list_steps());
+    let flagged = |flag: &str| -> Vec<&str> {
+        steps
+            .as_array()
+            .expect("a list")
+            .iter()
+            .filter(|step| step[flag] == true)
+            .filter_map(|step| step["expression"].as_str())
+            .collect()
+    };
+    let transactions = [
+        "I commit an etcd transaction:",
+        r#"etcd should refuse a transaction with "{code}":"#,
+    ];
+    assert_eq!(flagged("raw_docstring"), transactions);
+    assert_eq!(flagged("wants_vars"), transactions);
+}

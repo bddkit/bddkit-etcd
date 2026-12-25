@@ -217,7 +217,9 @@ The part of `etcdctl txn` the plugin takes:
 
 What to know before writing one:
 
-- A `<<slot>>` belongs inside double quotes. The doc string is read after the variables are put in, so a value becomes text of the transaction, and a value that holds a double quote, a backslash or a line break breaks the compare it was put in (the error names the line, never the value). A literal is checked before the first request, a slot by shape and again once it has a value.
+- A `<<name>>` slot stands for a value inside a key, a value, a range end, a number or a lease ID. The transaction is split into tokens before the slots are filled, so a variable is compared and stored byte for byte, double quotes, backslashes, line breaks and empty lines included, and never adds a compare, an operation or a section. Quotes around a slot are needed in a compare, as around any compare value, and are optional in an operation. The command, a compare's target and operator, and the flag names cannot come from a slot.
+- A transaction reads variables only. `<<run_id>>`, `<<unique()>>`, `<<uuid()>>` and the date functions are refused before the first request: set a variable first (`set variable "id" to "<<unique()>>"`) and use `<<id>>`. A transaction has no null: `<<null>>` is refused too, and an unset variable, or one that holds `<<null>>`, fails the step (`input`). The host also refuses the `@docstring` variable of a template inside a transaction: copy it first (`set variable "v" to "<<body>>"` in the template) and use `<<v>>`.
+- A literal is checked before the first request. A number with a slot is checked once it has a value.
 - Lease IDs are decimal here too, `--lease=` included, while `etcdctl txn` reads them in hex: `put /k v --lease=<<etcd_lease_session>>` works, and an ID copied from `etcdctl` output usually fails to parse; a hex ID made only of digits is read as another lease.
 - `del "" --prefix` is refused as an empty prefix (`input`), as in `I delete etcd keys with prefix`; `get "" --prefix` reads every key and is allowed.
 - `etcd should refuse a transaction …` really applies a transaction the server accepts, as `etcd should refuse a put …` does. Under polling an accepted transaction is applied again on every attempt, so use it without a wait or with idempotent operations.
@@ -292,7 +294,7 @@ bddkit run --config examples/etcd.yaml --default etcd=second
 bddkit run --config examples/failing.yaml
 ```
 
-`examples/features/lease.feature` grants leases, puts keys under them, revokes one and lets another expire after `I stop keeping … alive`. `examples/features/transaction.feature` is the lock recipe on a transaction (`create("<key>") = "0"`: the first commit takes the lock, the second one finds it taken), a value from a variable in quotes and a compare that does not hold.
+`examples/features/lease.feature` grants leases, puts keys under them, revokes one and lets another expire after `I stop keeping … alive`. `examples/features/transaction.feature` is the lock recipe on a transaction (`create("<key>") = "0"`: the first commit takes the lock, the second one finds it taken), a value from a variable, a compare-and-swap of a JSON value and a compare that does not hold.
 
 `examples/features/history.feature` writes a key twice, reads it at the first revision, compacts, and shows the read at that revision refused with `OutOfRange`; it and `watch.feature` share a `@serial` chain, see [History and compaction](#history-and-compaction).
 

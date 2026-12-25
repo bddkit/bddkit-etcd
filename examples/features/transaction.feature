@@ -33,9 +33,8 @@ Feature: Transaction
     And etcd key "<<prefix>>lock" should have value "alice"
 
   Scenario: A value from a variable goes between double quotes
-    The doc string is read after the variables are put in, so the value
-    becomes text of the transaction. Between quotes it is one token; a value
-    with a double quote, a backslash or a line break would break the syntax.
+    A slot is filled after the transaction is split into tokens, so the value
+    is one token whatever it holds. A compare value is written in quotes.
 
     Given I put etcd key "<<prefix>>counter" with value "1"
     And set variable "seen" to "1"
@@ -47,6 +46,38 @@ Feature: Transaction
       """
     Then the etcd transaction should have succeeded
     And etcd key "<<prefix>>counter" should have value "2"
+
+  Scenario: A JSON value is swapped only while it is unchanged
+    Quotes, backslashes and line breaks in a variable are part of the value,
+    in the compare and in the put.
+
+    Given I put etcd key "<<prefix>>next" with value:
+      """
+      {
+        "state": "done",
+        "note": "say \"hi\""
+      }
+      """
+    And I get etcd key "<<prefix>>next"
+    And set variable "next" to "<<etcd_value>>"
+    And I put etcd key "<<prefix>>job" with value:
+      """
+      {
+        "state": "queued"
+      }
+      """
+    And I get etcd key "<<prefix>>job"
+    When I commit an etcd transaction:
+      """
+      value("<<prefix>>job") = "<<etcd_value>>"
+
+      put "<<prefix>>job" "<<next>>"
+      """
+    Then the etcd transaction should have succeeded
+    And etcd key "<<prefix>>job" value should equal JSON:
+      """
+      {"state": "done", "note": "say \"hi\""}
+      """
 
   Scenario: Compares that name a stale value leave the key alone
     The failure branch is optional: a transaction whose compares do not hold

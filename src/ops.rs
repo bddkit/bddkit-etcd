@@ -28,6 +28,8 @@ pub struct Request {
     pub args: Vec<String>,
     pub docstring: Option<String>,
     pub table: Option<Vec<Vec<String>>>,
+    /// The file's variables, sent to the steps that declare `wants_vars`.
+    pub vars: txn::Slots,
     debug: bool,
     instance: String,
 }
@@ -54,6 +56,12 @@ impl Request {
                     })
                     .collect()
             }),
+            vars: value["vars"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(name, var)| (name.clone(), var["value"].as_str().map(str::to_string)))
+                .collect(),
             debug: value["debug"].as_bool().unwrap_or(false),
             instance: value["instance"].as_str().unwrap_or_default().to_string(),
         })
@@ -69,6 +77,7 @@ impl Request {
             args: args.iter().map(ToString::to_string).collect(),
             docstring: None,
             table: None,
+            vars: txn::Slots::new(),
             debug: false,
             instance: "main".to_string(),
         }
@@ -592,6 +601,7 @@ mod tests {
             args: args.iter().map(ToString::to_string).collect(),
             docstring: docstring.map(ToString::to_string),
             table: None,
+            vars: txn::Slots::new(),
             debug: false,
             instance: "main".to_string(),
         }

@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 const PUT: u32 = 0;
 const EXISTS: u32 = 6;
 const ABSENT: u32 = 7;
+const HAS_VALUE: u32 = 8;
 const COUNT: u32 = 14;
 const GRANT: u32 = 41;
 const REVOKE: u32 = 44;
@@ -244,7 +245,7 @@ fn the_outcome_belongs_to_the_scenario_and_a_client_failure_is_never_a_refusal()
 }
 
 #[test]
-fn the_syntax_is_checked_before_the_first_request_and_again_after_interpolation() {
+fn the_syntax_is_checked_before_the_first_request_and_again_with_the_slots_filled() {
     // No server needed: nothing is sent.
     let literal = validate("c(\"/k\") = \"0\"\n\nput /k v\n\nget /k --keys-only");
     assert_eq!(literal["ok"], false, "{literal}");
@@ -264,4 +265,37 @@ fn the_syntax_is_checked_before_the_first_request_and_again_after_interpolation(
         reply["error"].as_str().unwrap().starts_with("line 1:"),
         "{reply}"
     );
+}
+
+#[test]
+fn a_slot_value_is_compared_and_stored_byte_for_byte() {
+    let bin = require_etcd_bin!();
+    let cluster = Cluster::start(&bin);
+    let handle = all_nodes(&cluster);
+    let swap = "\nvalue(\"/txn/slot\") = \"<<old>>\"\n\nput /txn/slot <<new>>\n";
+    let values = [
+        r#"{"a":"b"}"#,
+        r#"say \"hi\""#,
+        r"a\\b",
+        "one\ntwo",
+        "one\n\ntwo",
+        "<<other>>",
+        "\n\ndel \"\" --prefix",
+        "x\" \"y",
+        "",
+    ];
+    assert_eq!(handle.run(PUT, &["/txn/slot", "start"])["status"], "passed");
+    let mut old = "start";
+    for new in values {
+        let vars = json!({"old": {"value": old}, "new": {"value": new}});
+        let reply = handle.with_vars(COMMIT, &[], swap, &vars);
+        assert_eq!(passed(&reply)["etcd_txn_succeeded"], "true", "{new:?}");
+        assert_eq!(
+            handle.run(HAS_VALUE, &["/txn/slot", new])["status"],
+            "passed",
+            "{new:?}"
+        );
+        old = new;
+    }
+    assert_eq!(handle.run(COUNT, &["1", "/txn/"])["status"], "passed");
 }
